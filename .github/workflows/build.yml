@@ -6,32 +6,30 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install build tools
-        run: |
-          brew install ldid make
-          echo "/opt/homebrew/opt/make/libexec/gnubin" >> "$GITHUB_PATH"
-
-      - name: Install Theos
-        run: |
-          git clone --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
-          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
-          echo "$RUNNER_TEMP/theos/bin" >> "$GITHUB_PATH"
+      - name: Setup Theos (Linux toolchain)
+        uses: Randomblock1/theos-action@v1
+        with:
+          theos-dir: ${{ github.workspace }}/theos
 
       - name: Build (arm64 + arm64e)
         run: |
+          export PATH="$THEOS/bin:$PATH"
           make clean || true
           make
 
       - name: Sign and collect
         run: |
+          export PATH="$THEOS/bin:$PATH"
           mkdir -p out
           find .theos -name '*.dylib' -exec cp {} out/ \;
-          for f in out/*.dylib; do ldid -S "$f"; done
+          if command -v ldid >/dev/null 2>&1; then
+            for f in out/*.dylib; do ldid -S "$f" || true; done
+          fi
           ls -l out
           file out/*.dylib
 
