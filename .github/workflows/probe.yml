@@ -1,0 +1,40 @@
+name: Build Apollo Probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Theos
+        uses: Randomblock1/theos-action@v1
+        with:
+          theos-dir: ${{ github.workspace }}/theos
+
+      - name: Build probe (arm64e)
+        run: |
+          export PATH="$THEOS/bin:$PATH"
+          cd probe
+          make clean || true
+          make
+
+      - name: Sign and collect
+        run: |
+          export PATH="$THEOS/bin:$PATH"
+          mkdir -p out
+          find probe/.theos -name '*.dylib' -exec cp {} out/ \;
+          LDID=$(find "$THEOS" -type f -name ldid 2>/dev/null | head -1)
+          if [ -z "$LDID" ] && command -v ldid >/dev/null 2>&1; then LDID=ldid; fi
+          if [ -n "$LDID" ]; then for f in out/*.dylib; do "$LDID" -S "$f" || true; done; fi
+          ls -l out
+          file out/*.dylib
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StravaProbeApollo
+          path: out/*.dylib
