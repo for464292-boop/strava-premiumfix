@@ -807,7 +807,7 @@ static void hooked_did_receive_data(id self, SEL command, id session, id task, i
 
 static void install_apollo_delegate_hook(void)
 {
-    Class cls = (Class)objc_getClass("_TtC6Apollo16URLSessionClient");
+    Class cls = (Class)objc_getClass("EMBURLSessionNewDelegateProxy");
     SEL selector;
     Method method;
     IMP trampoline = NULL;
