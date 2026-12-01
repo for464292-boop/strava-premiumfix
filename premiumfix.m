@@ -810,7 +810,7 @@ static void install_apollo_delegate_hook(void)
     Class cls = (Class)objc_getClass("_TtC6Apollo16URLSessionClient");
     SEL selector;
     Method method;
-    void *trampoline = NULL;
+    IMP trampoline = NULL;
 
     if (cls == NULL) {
         return;
