@@ -1,0 +1,42 @@
+name: Build StravaPremiumFix
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          brew install ldid make
+          echo "/opt/homebrew/opt/make/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Install Theos
+        run: |
+          git clone --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/theos/bin" >> "$GITHUB_PATH"
+
+      - name: Build (arm64 + arm64e)
+        run: |
+          make clean || true
+          make
+
+      - name: Sign and collect
+        run: |
+          mkdir -p out
+          find .theos -name '*.dylib' -exec cp {} out/ \;
+          for f in out/*.dylib; do ldid -S "$f"; done
+          ls -l out
+          file out/*.dylib
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StravaPremiumFix-arm64e
+          path: out/*.dylib

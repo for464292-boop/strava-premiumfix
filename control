@@ -1,0 +1,9 @@
+Package: com.strava.premiumfix
+Name: StravaPremiumFix
+Version: 0.0.1
+Architecture: iphoneos-arm
+Description: Premium/GraphQL helper for Strava 490 (arm64 + arm64e build)
+Maintainer: local
+Author: local
+Section: Tweaks
+Depends: firmware (>= 17.0)
