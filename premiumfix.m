@@ -13,12 +13,22 @@
  * It installs the hook at launch if the class exists, otherwise it polls for
  * the Embrace proxy class for up to 10 seconds.
  *
- * Sounds: 1005 at load, 1106 when the proxy hook is installed.
+ * It also disables the "Hi, I'm Dell / Luvian Channel" popup that the
+ * third-party StravaPatch dylib shows on launch/foreground.  The popup is
+ * drawn by the C++ function
+ *   showCustomNotification(NSString *, NSString *, UIImage *)
+ * exported (mangled) by StravaPatch; we hook it to a no-op.  If the binary
+ * was already patched on disk (its first instruction is `ret`), we leave it
+ * alone.
+ *
+ * No sounds and no vibrations are used anywhere in this build.
  */
 
 #include <pthread.h>
 #include <unistd.h>
 #include <string.h>
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
 
 typedef unsigned long size_t;
 typedef unsigned long NSUInteger;
@@ -38,6 +48,7 @@ extern Method class_getInstanceMethod(Class cls, SEL name);
 extern IMP    method_getImplementation(Method method);
 extern id     objc_msgSend(id self, SEL op, ...);
 extern void   MSHookMessageEx(Class cls, SEL sel, IMP imp, IMP *result);
+extern void   MSHookFunction(void *symbol, void *replace, void **result);
 static void (*original_did_receive_data)(id, SEL, id, id, id);
 
 static id rewrite_data(id data)
@@ -135,6 +146,61 @@ static void noop_void(id self, SEL command)
 }
 
 static volatile int dell_installed;
+static volatile int popup_disabled;
+
+static void noop_notification(id title, id subtitle, id image)
+{
+    (void)title;
+    (void)subtitle;
+    (void)image;
+}
+
+/*
+ * StravaPatch exports a global symbol:
+ *   __Z22showCustomNotificationP8NSStringS0_P7UIImage
+ * (C name without the Mach-O leading underscore).  Patching it is the only
+ * reliable way to stop the popup: it is the function that actually builds
+ * and presents the "Hi, I'm Dell" card, whatever code path triggers it.
+ */
+static void install_popup_silencer(void)
+{
+    unsigned int i;
+    unsigned int count;
+
+    if (popup_disabled) {
+        return;
+    }
+    count = _dyld_image_count();
+    for (i = 0; i < count; i++) {
+        const char *name = _dyld_get_image_name(i);
+        void *handle;
+        void *symbol;
+
+        if (name == NULL || strstr(name, "StravaPatch") == NULL) {
+            continue;
+        }
+        handle = dlopen(name, RTLD_LAZY);
+        if (handle == NULL) {
+            continue;
+        }
+        symbol = dlsym(handle, "_Z22showCustomNotificationP8NSStringS0_P7UIImage");
+        if (symbol != NULL) {
+            unsigned int first = *(unsigned int *)symbol;
+
+            if (first == 0xd65f03c0u) {
+                /* Already binary-patched to `ret`. */
+                popup_disabled = 1;
+            } else {
+                MSHookFunction(symbol, (void *)noop_notification, NULL);
+                popup_disabled = 1;
+            }
+        }
+        dlclose(handle);
+        if (popup_disabled) {
+            break;
+        }
+    }
+}
 
 static void install_dell_silencer(void)
 {
@@ -159,7 +225,8 @@ static void *poll_for_dell(void *argument)
 
     for (i = 0; i < 100; i++) {
         install_dell_silencer();
-        if (dell_installed) {
+        install_popup_silencer();
+        if (dell_installed && popup_disabled) {
             break;
         }
         usleep(100000);
@@ -196,7 +263,8 @@ __attribute__((constructor)) static void premium_init(void)
     strava_premium_focused_loaded = 1;
 
     install_dell_silencer();
-    if (!dell_installed &&
+    install_popup_silencer();
+    if ((!dell_installed || !popup_disabled) &&
         pthread_create(&dell_thread, NULL, poll_for_dell, NULL) == 0) {
         pthread_detach(dell_thread);
     }
