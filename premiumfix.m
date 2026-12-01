@@ -38,7 +38,6 @@ extern Method class_getInstanceMethod(Class cls, SEL name);
 extern IMP    method_getImplementation(Method method);
 extern id     objc_msgSend(id self, SEL op, ...);
 extern void   MSHookMessageEx(Class cls, SEL sel, IMP imp, IMP *result);
-extern void   AudioServicesPlaySystemSound(unsigned int sound_id);
 static void (*original_did_receive_data)(id, SEL, id, id, id);
 
 static id rewrite_data(id data)
@@ -127,7 +126,45 @@ static void install_hook(Class cls)
     } else {
         original_did_receive_data = (void (*)(id, SEL, id, id, id))pre;
     }
-    AudioServicesPlaySystemSound(1106);
+}
+
+static void noop_void(id self, SEL command)
+{
+    (void)self;
+    (void)command;
+}
+
+static volatile int dell_installed;
+
+static void install_dell_silencer(void)
+{
+    Class cls;
+
+    if (dell_installed) {
+        return;
+    }
+    cls = (Class)objc_getClass("NotificationHelper");
+    if (cls == NULL) {
+        return;
+    }
+    MSHookMessageEx(cls, sel_registerName("openMynameisDell"), (IMP)noop_void, NULL);
+    MSHookMessageEx(cls, sel_registerName("openChannel"), (IMP)noop_void, NULL);
+    dell_installed = 1;
+}
+
+static void *poll_for_dell(void *argument)
+{
+    int i;
+    (void)argument;
+
+    for (i = 0; i < 100; i++) {
+        install_dell_silencer();
+        if (dell_installed) {
+            break;
+        }
+        usleep(100000);
+    }
+    return NULL;
 }
 
 static void *poll_for_proxy(void *argument)
@@ -136,7 +173,9 @@ static void *poll_for_proxy(void *argument)
     (void)argument;
 
     for (i = 0; i < 100; i++) {
-        Class cls = (Class)objc_getClass("EMBURLSessionNewDelegateProxy");
+        Class cls;
+        install_dell_silencer();
+        cls = (Class)objc_getClass("EMBURLSessionNewDelegateProxy");
         if (cls != NULL) {
             install_hook(cls);
             break;
@@ -152,9 +191,15 @@ __attribute__((constructor)) static void premium_init(void)
 {
     Class cls;
     pthread_t thread;
+    pthread_t dell_thread;
 
     strava_premium_focused_loaded = 1;
-    AudioServicesPlaySystemSound(1005);
+
+    install_dell_silencer();
+    if (!dell_installed &&
+        pthread_create(&dell_thread, NULL, poll_for_dell, NULL) == 0) {
+        pthread_detach(dell_thread);
+    }
 
     cls = (Class)objc_getClass("EMBURLSessionNewDelegateProxy");
     if (cls != NULL) {
