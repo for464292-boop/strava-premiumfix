@@ -18,6 +18,7 @@
 
 #include <pthread.h>
 #include <unistd.h>
+#include <string.h>
 
 typedef unsigned long size_t;
 typedef unsigned long NSUInteger;
