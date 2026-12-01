@@ -16,6 +16,9 @@
  * Sounds: 1005 at load, 1106 when the proxy hook is installed.
  */
 
+#include <pthread.h>
+#include <unistd.h>
+
 typedef unsigned long size_t;
 typedef unsigned long NSUInteger;
 typedef signed char BOOL;
@@ -35,17 +38,6 @@ extern IMP    method_getImplementation(Method method);
 extern id     objc_msgSend(id self, SEL op, ...);
 extern void   MSHookMessageEx(Class cls, SEL sel, IMP imp, IMP *result);
 extern void   AudioServicesPlaySystemSound(unsigned int sound_id);
-typedef unsigned long long dispatch_time_t;
-extern dispatch_time_t dispatch_time(dispatch_time_t when, long long delta);
-extern void *dispatch_get_main_queue(void);
-extern void dispatch_after_f(dispatch_time_t when, void *queue, void *context,
-                              void (*work)(void *));
-#define DISPATCH_TIME_NOW 0ULL
-#define NSEC_PER_MSEC 1000000ULL
-extern size_t strlen(const char *s);
-extern int    memcmp(const void *a, const void *b, size_t n);
-extern void  *memcpy(void *dst, const void *src, size_t n);
-
 static void (*original_did_receive_data)(id, SEL, id, id, id);
 
 static id rewrite_data(id data)
@@ -137,23 +129,20 @@ static void install_hook(Class cls)
     AudioServicesPlaySystemSound(1106);
 }
 
-static int retry_count;
-
-static void retry_install(void *context)
+static void *poll_for_proxy(void *argument)
 {
-    Class cls;
-    (void)context;
+    int i;
+    (void)argument;
 
-    cls = (Class)objc_getClass("EMBURLSessionNewDelegateProxy");
-    if (cls != NULL) {
-        install_hook(cls);
-        return;
+    for (i = 0; i < 100; i++) {
+        Class cls = (Class)objc_getClass("EMBURLSessionNewDelegateProxy");
+        if (cls != NULL) {
+            install_hook(cls);
+            break;
+        }
+        usleep(100000);
     }
-    retry_count++;
-    if (retry_count < 20) {
-        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (long long)(500ULL * NSEC_PER_MSEC)),
-                         dispatch_get_main_queue(), NULL, retry_install);
-    }
+    return NULL;
 }
 
 volatile int strava_premium_focused_loaded;
@@ -161,6 +150,7 @@ volatile int strava_premium_focused_loaded;
 __attribute__((constructor)) static void premium_init(void)
 {
     Class cls;
+    pthread_t thread;
 
     strava_premium_focused_loaded = 1;
     AudioServicesPlaySystemSound(1005);
@@ -168,8 +158,7 @@ __attribute__((constructor)) static void premium_init(void)
     cls = (Class)objc_getClass("EMBURLSessionNewDelegateProxy");
     if (cls != NULL) {
         install_hook(cls);
-    } else {
-        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (long long)(500ULL * NSEC_PER_MSEC)),
-                         dispatch_get_main_queue(), NULL, retry_install);
+    } else if (pthread_create(&thread, NULL, poll_for_proxy, NULL) == 0) {
+        pthread_detach(thread);
     }
 }
