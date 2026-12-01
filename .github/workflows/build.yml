@@ -27,9 +27,10 @@ jobs:
           export PATH="$THEOS/bin:$PATH"
           mkdir -p out
           find .theos -name '*.dylib' -exec cp {} out/ \;
-          if command -v ldid >/dev/null 2>&1; then
-            for f in out/*.dylib; do ldid -S "$f" || true; done
-          fi
+          LDID=$(find "$THEOS" -type f -name ldid 2>/dev/null | head -1)
+          if [ -z "$LDID" ] && command -v ldid >/dev/null 2>&1; then LDID=ldid; fi
+          echo "ldid=$LDID"
+          if [ -n "$LDID" ]; then for f in out/*.dylib; do "$LDID" -S "$f" || true; done; fi
           ls -l out
           file out/*.dylib
 
