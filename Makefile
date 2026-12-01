@@ -1,5 +1,5 @@
 TARGET := iphone:clang:latest:17.0
-ARCHS := arm64 arm64e
+ARCHS := arm64e
 
 LIBRARY_NAME := StravaPremiumFix
 StravaPremiumFix_FILES := premiumfix.m
