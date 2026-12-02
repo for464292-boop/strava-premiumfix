@@ -10,6 +10,9 @@
  * "subscribed":true  (and the isSubscribed variant) in place, without using
  * NSString/CFString (which crashed on the Swift Data pointer).
  *
+ * It also rewrites "isLocked":true to "isLocked":false (variable length) so
+ * the Workout tab's strength/series cards are not shown behind a padlock.
+ *
  * It installs the hook at launch if the class exists, otherwise it polls for
  * the Embrace proxy class for up to 10 seconds.
  *
@@ -102,13 +105,98 @@ static id rewrite_data(id data)
     return mutable;
 }
 
+static id rewrite_locked(id data)
+{
+    static const char *from_compact = "\"isLocked\":true";
+    static const char *to_compact   = "\"isLocked\":false";
+    static const char *from_spaced  = "\"isLocked\": true";
+    static const char *to_spaced    = "\"isLocked\": false";
+    unsigned char *bytes;
+    NSUInteger length;
+    NSUInteger i;
+    NSUInteger count = 0;
+    size_t n1 = strlen(from_compact);
+    size_t n2 = strlen(from_spaced);
+    id out;
+    unsigned char *dst;
+    NSUInteger j;
+
+    if (data == NULL) {
+        return NULL;
+    }
+    bytes = (unsigned char *)objc_msgSend(data, sel_registerName("bytes"));
+    length = (NSUInteger)objc_msgSend(data, sel_registerName("length"));
+    if (bytes == NULL || length < n1) {
+        return NULL;
+    }
+
+    for (i = 0; i + n1 <= length; ) {
+        if (memcmp(bytes + i, from_compact, n1) == 0) {
+            count++;
+            i += n1;
+        } else if (i + n2 <= length && memcmp(bytes + i, from_spaced, n2) == 0) {
+            count++;
+            i += n2;
+        } else {
+            i++;
+        }
+    }
+    if (count == 0) {
+        return NULL;
+    }
+
+    out = objc_msgSend(objc_getClass("NSMutableData"),
+                       sel_registerName("alloc"));
+    out = objc_msgSend(out, sel_registerName("initWithLength:"), length + count);
+    if (out == NULL) {
+        return NULL;
+    }
+    dst = (unsigned char *)objc_msgSend(out, sel_registerName("mutableBytes"));
+    if (dst == NULL) {
+        objc_msgSend(out, sel_registerName("release"));
+        return NULL;
+    }
+
+    i = 0;
+    j = 0;
+    while (i < length) {
+        if (i + n1 <= length && memcmp(bytes + i, from_compact, n1) == 0) {
+            memcpy(dst + j, to_compact, n1 + 1);
+            j += n1 + 1;
+            i += n1;
+        } else if (i + n2 <= length && memcmp(bytes + i, from_spaced, n2) == 0) {
+            memcpy(dst + j, to_spaced, n2 + 1);
+            j += n2 + 1;
+            i += n2;
+        } else {
+            dst[j++] = bytes[i++];
+        }
+    }
+    return out;
+}
+
 static void hooked_did_receive_data(id self, SEL command, id session, id task, id data)
 {
     id fixed = rewrite_data(data);
+    id locked;
+    id result;
+
+    if (fixed != NULL) {
+        locked = rewrite_locked(fixed);
+        result = (locked != NULL) ? locked : fixed;
+    } else {
+        locked = rewrite_locked(data);
+        result = (locked != NULL) ? locked : data;
+    }
 
     if (original_did_receive_data != NULL) {
-        original_did_receive_data(self, command, session, task,
-                                  fixed != NULL ? fixed : data);
+        original_did_receive_data(self, command, session, task, result);
+    }
+    if (locked != NULL) {
+        objc_msgSend(locked, sel_registerName("release"));
+    }
+    if (fixed != NULL) {
+        objc_msgSend(fixed, sel_registerName("release"));
     }
 }
 
