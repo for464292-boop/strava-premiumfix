@@ -13,10 +13,10 @@
  * It also rewrites "isLocked":true to "isLocked":false (variable length) so
  * the Workout tab's strength/series cards are not shown behind a padlock.
  *
- * Finally it hooks SubscriptionKit's SubscriptionStatusManager/FeatureGate
- * (isSubscribed -> YES, isTrialEligible/statusIsNil/isInTrial -> NO) so
- * screens that open a paywall from the cached status (e.g. the Offline button
- * on a route) behave as if the athlete is a subscriber.
+ * The SubscriptionKit gate experiment (isSubscribed -> YES) is present in the
+ * source but DISABLED in this build: MSHookFunction on the arm64 main binary
+ * crashed the Workout screen.  It will be replaced by a direct, validated
+ * byte patch in a later build.
  *
  * It installs the hook at launch if the class exists, otherwise it polls for
  * the Embrace proxy class for up to 10 seconds.
@@ -197,12 +197,14 @@ static void hooked_did_receive_data(id self, SEL command, id session, id task, i
     if (original_did_receive_data != NULL) {
         original_did_receive_data(self, command, session, task, result);
     }
-    if (locked != NULL) {
-        objc_msgSend(locked, sel_registerName("release"));
-    }
-    if (fixed != NULL) {
-        objc_msgSend(fixed, sel_registerName("release"));
-    }
+    /*
+     * Deliberately do NOT release fixed/locked here.  The Embrace proxy may
+     * hand the data to another thread/queue; releasing right after the call
+     * caused a use-after-free crash on the Workout screen.  The leak is one
+     * object per rewritten response, which is acceptable.
+     */
+    (void)locked;
+    (void)fixed;
 }
 
 static void install_hook(Class cls)
@@ -425,8 +427,7 @@ static void *poll_for_dell(void *argument)
     for (i = 0; i < 100; i++) {
         install_dell_silencer();
         install_popup_silencer();
-        install_subscription_hooks();
-        if (dell_installed && popup_disabled && subscription_hooks_installed) {
+        if (dell_installed && popup_disabled) {
             break;
         }
         usleep(100000);
@@ -464,8 +465,7 @@ __attribute__((constructor)) static void premium_init(void)
 
     install_dell_silencer();
     install_popup_silencer();
-    install_subscription_hooks();
-    if ((!dell_installed || !popup_disabled || !subscription_hooks_installed) &&
+    if ((!dell_installed || !popup_disabled) &&
         pthread_create(&dell_thread, NULL, poll_for_dell, NULL) == 0) {
         pthread_detach(dell_thread);
     }
