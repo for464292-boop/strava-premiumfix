@@ -13,6 +13,11 @@
  * It also rewrites "isLocked":true to "isLocked":false (variable length) so
  * the Workout tab's strength/series cards are not shown behind a padlock.
  *
+ * Finally it hooks SubscriptionKit's SubscriptionStatusManager/FeatureGate
+ * (isSubscribed -> YES, isTrialEligible/statusIsNil/isInTrial -> NO) so
+ * screens that open a paywall from the cached status (e.g. the Offline button
+ * on a route) behave as if the athlete is a subscriber.
+ *
  * It installs the hook at launch if the class exists, otherwise it polls for
  * the Embrace proxy class for up to 10 seconds.
  *
@@ -244,6 +249,112 @@ static void noop_notification(id title, id subtitle, id image)
 }
 
 /*
+ * Subscription gate.
+ *
+ * The Workout/Offline paywalls do not read the JSON booleans directly: the UI
+ * asks SubscriptionKit.SubscriptionStatusManager / SubscriptionStatusFeatureGate,
+ * which build a bitfield from the status response and cache it.  Hooking the
+ * cached answer is more reliable than rewriting JSON.
+ *
+ * The class methods are exposed to ObjC; their IMP is also the function used by
+ * the Swift protocol witness table, so MSHookFunction on the IMP intercepts
+ * both paths.
+ */
+static BOOL always_yes_swift(void)
+{
+    return 1;
+}
+
+static BOOL always_no_swift(void)
+{
+    return 0;
+}
+
+static BOOL always_yes_objc(id self, SEL command)
+{
+    (void)self;
+    (void)command;
+    return 1;
+}
+
+static BOOL always_no_objc(id self, SEL command)
+{
+    (void)self;
+    (void)command;
+    return 0;
+}
+
+static volatile int subscription_hooks_installed;
+
+static void install_subscription_hooks(void)
+{
+    Class manager;
+    Method method;
+    unsigned char *base;
+    unsigned int i;
+
+    if (subscription_hooks_installed) {
+        return;
+    }
+    manager = (Class)objc_getClass("_TtC15SubscriptionKit25SubscriptionStatusManager");
+    if (manager != NULL) {
+        method = class_getInstanceMethod(manager, sel_registerName("isSubscribed"));
+        if (method != NULL) {
+            MSHookFunction((void *)method_getImplementation(method),
+                           (void *)always_yes_objc, NULL);
+        }
+        method = class_getInstanceMethod(manager, sel_registerName("isTrialEligible"));
+        if (method != NULL) {
+            MSHookFunction((void *)method_getImplementation(method),
+                           (void *)always_no_objc, NULL);
+        }
+        method = class_getInstanceMethod(manager, sel_registerName("statusIsNil"));
+        if (method != NULL) {
+            MSHookFunction((void *)method_getImplementation(method),
+                           (void *)always_no_objc, NULL);
+        }
+    }
+
+    /*
+     * Swift direct calls to SubscriptionStatusFeatureGate.isSubscribed() do not
+     * go through the ObjC method list, so patch the Swift implementation too.
+     * Offsets are for Strava 490.0.0 (arm64 main binary, base 0x100000000):
+     *   0x3ecef80 isSubscribed, 0x3ecf02c isTrialEligible, 0x3ecf0d8 isInTrial
+     * The first instruction (stp x20, x19, [sp, #-0x20]!) is checked first so
+     * a different app build is left untouched instead of corrupting code.
+     */
+    base = NULL;
+    for (i = 0; i < _dyld_image_count(); i++) {
+        const char *image = _dyld_get_image_name(i);
+        if (image != NULL && strstr(image, "/Strava.app/Strava") != NULL) {
+            base = (unsigned char *)_dyld_get_image_header(i);
+            break;
+        }
+    }
+    if (base == NULL) {
+        base = (unsigned char *)_dyld_get_image_header(0);
+    }
+    if (base != NULL) {
+        static const unsigned long offsets[] = {
+            0x03ecef80UL, 0x03ecf02cUL, 0x03ecf0d8UL
+        };
+        static void *replacements[] = {
+            (void *)always_yes_swift, (void *)always_no_swift,
+            (void *)always_no_swift
+        };
+        const unsigned int prologue = 0xa9be4ff4u; /* stp x20,x19,[sp,#-0x20]! */
+
+        for (i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++) {
+            unsigned int *code = (unsigned int *)(base + offsets[i]);
+            if (code[0] == prologue) {
+                MSHookFunction((void *)code, replacements[i], NULL);
+            }
+        }
+    }
+    subscription_hooks_installed = 1;
+}
+
+/*
  * StravaPatch exports a global symbol:
  *   __Z22showCustomNotificationP8NSStringS0_P7UIImage
  * (C name without the Mach-O leading underscore).  Patching it is the only
@@ -314,7 +425,8 @@ static void *poll_for_dell(void *argument)
     for (i = 0; i < 100; i++) {
         install_dell_silencer();
         install_popup_silencer();
-        if (dell_installed && popup_disabled) {
+        install_subscription_hooks();
+        if (dell_installed && popup_disabled && subscription_hooks_installed) {
             break;
         }
         usleep(100000);
@@ -352,7 +464,8 @@ __attribute__((constructor)) static void premium_init(void)
 
     install_dell_silencer();
     install_popup_silencer();
-    if ((!dell_installed || !popup_disabled) &&
+    install_subscription_hooks();
+    if ((!dell_installed || !popup_disabled || !subscription_hooks_installed) &&
         pthread_create(&dell_thread, NULL, poll_for_dell, NULL) == 0) {
         pthread_detach(dell_thread);
     }
